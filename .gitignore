@@ -1,0 +1,7 @@
+kiosk3270
+kiosk3270-dump
+*.ppm
+*.png
+*.o
+.DS_Store
+__pycache__/

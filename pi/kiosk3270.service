@@ -1,0 +1,12 @@
+[Unit]
+Description=kiosk3270 TN3270 display
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/kiosk3270 /boot/firmware/kiosk3270.conf
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
