@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kiosk3270 setup</title>
+<style>
+:root{--bg:#0d1114;--card:#171d22;--line:#2a343c;--text:#e8ecef;--dim:#93a1ab;
+--accent:#40e6e6;--go:#2ee62e;--warn:#fff040;--bad:#ff5c5c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+header,main{max-width:34rem;margin:0 auto;padding:0 1rem}
+header{padding-top:1.2rem}
+h1{font:700 1.5rem ui-monospace,Menlo,Consolas,monospace;color:var(--accent);margin:0}
+h2{font:600 1.05rem ui-monospace,Menlo,Consolas,monospace;margin:0 0 .6rem;color:var(--accent)}
+#where{color:var(--dim);margin:.2rem 0 1rem;font-size:.92rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;
+padding:1rem;margin-bottom:1rem}
+label{display:block;margin:.6rem 0 .2rem;color:var(--dim);font-size:.9rem}
+input,select{width:100%;font:inherit;color:var(--text);background:var(--bg);
+border:1px solid var(--line);border-radius:6px;padding:.5rem .6rem}
+input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
+button{font:600 1rem system-ui,sans-serif;background:var(--go);color:#000;border:0;
+border-radius:6px;padding:.55rem 1rem;margin-top:.8rem;cursor:pointer;white-space:nowrap}
+.row button{margin-top:0}
+button.quiet{background:transparent;color:var(--accent);border:1px solid var(--line)}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:.6rem;align-items:flex-end}
+.row>div{flex:1}
+.now{margin:0 0 .4rem}
+.msg{min-height:1.2em;margin:.6rem 0 0;font-size:.92rem}
+.msg.bad{color:var(--bad)}.msg.good{color:var(--go)}
+.hint{color:var(--dim);font-size:.88rem;margin:.4rem 0 0}
+#code{font:700 2rem ui-monospace,Menlo,monospace;letter-spacing:.5em;text-align:center}
+#trial{border:1px solid var(--warn);border-radius:8px;padding:.6rem .8rem;margin-top:.8rem}
+#trial p{margin:0;color:var(--warn)}
+#nets{list-style:none;margin:.4rem 0 0;padding:0}
+#nets li button{width:100%;display:flex;justify-content:space-between;margin:.3rem 0 0;
+background:var(--bg);color:var(--text);border:1px solid var(--line);font-weight:400}
+#nets li button.on{border-color:var(--accent)}
+.bars{font-family:ui-monospace,monospace;color:var(--accent)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+<h1>kiosk3270</h1>
+<p id="where">Connecting…</p>
+</header>
+<main>
+
+<section id="lock" hidden>
+<h2>Enter the code</h2>
+<p class="now">The monitor is showing a four-digit code.</p>
+<form id="lockf">
+<input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="4"
+ aria-label="Code from the monitor">
+<button>Unlock</button>
+<button type="button" class="quiet" id="newcode">Show a new code</button>
+</form>
+<p class="msg" id="lockmsg"></p>
+</section>
+
+<div id="main" hidden>
+
+<section>
+<h2>Screen</h2>
+<p class="now" id="screennow"></p>
+<label for="mode">Resolution</label>
+<div class="row"><div><select id="mode"></select></div>
+<div style="flex:0"><button id="trymode" type="button">Try it</button></div></div>
+<div id="trial" hidden>
+<p>Is the monitor showing it properly? Going back in <b id="trialsecs"></b> s.</p>
+<button id="keep" type="button">Keep it</button>
+</div>
+<p class="hint" id="modehint"></p>
+<label for="columns">Columns</label>
+<div class="row"><div><select id="columns">
+<option value="0">Automatic</option>
+<option value="80">80</option><option value="132">132</option>
+</select></div>
+<div style="flex:0"><button id="savecols" type="button">Save</button></div></div>
+<p class="msg" id="screenmsg"></p>
+</section>
+
+<section>
+<h2>Host</h2>
+<p class="now" id="hostnow"></p>
+<form id="hostf">
+<div class="row">
+<div><label for="host">Host</label><input id="host" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+<div style="flex:0 0 6.5rem"><label for="port">Port</label><input id="port" inputmode="numeric"></div>
+</div>
+<label for="logon">Log on with</label>
+<input id="logon" autocapitalize="off" autocorrect="off" spellcheck="false"
+ placeholder="nothing">
+<p class="hint">Typed into the first input field, then Enter, when the host's first screen appears.</p>
+<label for="terminal">Terminal type</label>
+<select id="terminal">
+<option value="IBM-DYNAMIC">IBM-DYNAMIC (fits exactly)</option>
+<option value="IBM-3278-2-E">IBM-3278-2-E (24 x 80)</option>
+<option value="IBM-3278-3-E">IBM-3278-3-E (32 x 80)</option>
+<option value="IBM-3278-4-E">IBM-3278-4-E (43 x 80)</option>
+<option value="IBM-3278-5-E">IBM-3278-5-E (27 x 132)</option>
+</select>
+<button>Save and reconnect</button>
+</form>
+<p class="msg" id="hostmsg"></p>
+</section>
+
+<section>
+<h2>Wi-Fi</h2>
+<p class="now" id="wifinow"></p>
+<ul id="nets"></ul>
+<button type="button" class="quiet" id="scan">Look for networks</button>
+<form id="wifif">
+<label for="ssid">Network</label>
+<input id="ssid" autocapitalize="off" autocorrect="off" spellcheck="false">
+<label for="psk">Password</label>
+<input id="psk" type="password" autocomplete="off">
+<button>Join</button>
+</form>
+<p class="hint">If the kiosk can't join, it goes back to the network it was on.</p>
+<p class="msg" id="wifimsg"></p>
+</section>
+
+</div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let token = sessionStorage.getItem("t") || "", st = null, filled = false,
+    asked = false, timer = 0;
+
+function say(id, text, kind) {
+  const e = $(id);
+  e.textContent = text || "";
+  e.className = "msg" + (kind ? " " + kind : "");
+}
+
+async function api(path, data) {
+  const body = new URLSearchParams(data || {});
+  body.set("t", token);
+  let j;
+  try {
+    const r = await fetch("/api/" + path, {method: "POST", body});
+    j = await r.json();
+  } catch (e) {
+    j = {ok: false, error: "The kiosk didn't answer."};
+  }
+  if (j.locked) {
+    token = "";
+    sessionStorage.removeItem("t");
+    refresh();
+  }
+  return j;
+}
+
+function modeName(m) {
+  const [wh, hz] = m.split("@");
+  return wh.replace("x", " x ") + (hz ? ", " + hz + " Hz" : "");
+}
+
+function show() {
+  const locked = !st.unlocked;
+  $("lock").hidden = !locked;
+  $("main").hidden = locked;
+  const w = st.wifi || {};
+  const parts = [];
+  if (w.name) parts.push(w.name);
+  if (w.addr) parts.push(w.addr);
+  $("where").textContent = parts.join(" · ") || "Setup";
+  if (locked) {
+    if (!asked) {
+      asked = true;
+      api("code");
+    }
+    return;
+  }
+  const s = st.screen || {}, c = st.conf;
+  $("screennow").textContent = s.w ? `${s.w} x ${s.h} pixels, ${s.rows} rows x ${s.cols} columns.` : "";
+  const sel = $("mode"), want = c.mode;
+  if (sel.dataset.list !== JSON.stringify(s.modes || [])) {
+    sel.dataset.list = JSON.stringify(s.modes || []);
+    sel.innerHTML = "";
+    const pref = (s.modes || []).find(m => m.preferred);
+    sel.add(new Option("The monitor's choice" + (pref ? " (" + modeName(pref.name) + ")" : ""), ""));
+    for (const m of s.modes || []) sel.add(new Option(modeName(m.name), m.name));
+    sel.value = want;
+  }
+  $("trymode").disabled = !s.live;
+  $("modehint").textContent = s.live ? "" : "This display can't change resolution while running.";
+  $("trial").hidden = !s.trial;
+  $("trialsecs").textContent = s.trial || "";
+  $("hostnow").textContent = st.host ? st.host.state : "";
+  if (!filled) {
+    filled = true;
+    $("host").value = c.host;
+    $("port").value = c.port;
+    $("logon").value = c.logon;
+    $("terminal").value = c.terminal;
+    $("columns").value = [0, 80, 132].includes(c.columns) ? c.columns : 0;
+  }
+  let now = w.hotspot ? `The kiosk's own network, ${w.ssid}.` :
+            w.ssid ? `Connected to ${w.ssid}.` : "Not connected.";
+  if (w.busy) now += " " + w.busy;
+  $("wifinow").textContent = now;
+  if (w.message) say("wifimsg", w.message, w.ok ? "good" : "bad");
+  const ul = $("nets");
+  const list = JSON.stringify(w.nets || []);
+  if (ul.dataset.list !== list) {
+    ul.dataset.list = list;
+    ul.innerHTML = "";
+    for (const n of w.nets || []) {
+      const b = document.createElement("button");
+      b.type = "button";
+      if (n.ssid === w.ssid && !w.hotspot) b.className = "on";
+      const bars = "▂▄▆█".slice(0, Math.max(1, Math.ceil(n.signal / 25)));
+      b.innerHTML = "<span></span><span class=bars></span>";
+      b.firstChild.textContent = n.ssid + (n.secure ? "" : " (open)");
+      b.lastChild.textContent = bars;
+      b.onclick = () => { $("ssid").value = n.ssid; $("psk").value = ""; $("psk").focus(); };
+      const li = document.createElement("li");
+      li.append(b);
+      ul.append(li);
+    }
+  }
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    const r = await fetch("/api/state?t=" + encodeURIComponent(token));
+    st = await r.json();
+    show();
+  } catch (e) {
+    $("where").textContent = "The kiosk isn't answering; trying again…";
+  }
+  timer = setTimeout(refresh, st && st.screen && st.screen.trial ? 1000 : 2500);
+}
+
+$("lockf").onsubmit = async e => {
+  e.preventDefault();
+  const j = await api("unlock", {code: $("code").value.trim()});
+  if (j.ok) {
+    token = j.token;
+    sessionStorage.setItem("t", token);
+    say("lockmsg", "");
+    $("code").value = "";
+    refresh();
+  } else {
+    say("lockmsg", j.error, "bad");
+    $("code").select();
+  }
+};
+$("newcode").onclick = async () => {
+  await api("code");
+  say("lockmsg", "Look at the monitor for the code.");
+};
+$("trymode").onclick = async () => {
+  say("screenmsg", "");
+  const j = await api("mode", {mode: $("mode").value});
+  if (!j.ok) say("screenmsg", j.error, "bad");
+  refresh();
+};
+$("keep").onclick = async () => {
+  const j = await api("keep");
+  say("screenmsg", j.ok ? "Kept." : j.error, j.ok ? "good" : "bad");
+  refresh();
+};
+$("savecols").onclick = async () => {
+  const j = await api("save", {columns: $("columns").value});
+  say("screenmsg", j.ok ? "Saved. Reconnecting." : j.error, j.ok ? "good" : "bad");
+  refresh();
+};
+$("hostf").onsubmit = async e => {
+  e.preventDefault();
+  const j = await api("save", {host: $("host").value.trim(), port: $("port").value.trim(),
+    logon: $("logon").value, terminal: $("terminal").value});
+  say("hostmsg", j.ok ? "Saved. Reconnecting." : j.error, j.ok ? "good" : "bad");
+  refresh();
+};
+$("scan").onclick = async () => {
+  await api("scan");
+  refresh();
+};
+$("wifif").onsubmit = async e => {
+  e.preventDefault();
+  const ssid = $("ssid").value;
+  if (!ssid) return say("wifimsg", "Pick or type a network.", "bad");
+  const j = await api("wifi", {ssid, psk: $("psk").value});
+  if (j.ok) {
+    $("psk").value = "";
+    say("wifimsg", `Joining ${ssid}. The monitor shows how it goes and the kiosk's new address.`, "good");
+  } else {
+    say("wifimsg", j.error, "bad");
+  }
+};
+refresh();
+</script>
+</body>
+</html>

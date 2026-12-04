@@ -1,5 +1,8 @@
 kiosk3270
 kiosk3270-dump
+kiosk3270-setupdemo
+setupdemo.conf
+tests/test_setup
 *.ppm
 *.png
 *.o

@@ -18,6 +18,8 @@ typedef struct {
 #define RENDER_CACHE_BYTES (4 * 1024 * 1024)
 #endif
 #define RENDER_CACHE_GLYPHS 320
+#define RENDER_OVERLAY_LINES 6
+#define RENDER_OVERLAY_COLS 60
 
 typedef struct {
     int rows, cols;                 /* the grid drawn last */
@@ -34,6 +36,11 @@ typedef struct {
     tn_glyph_t shown[TN_MAX_CELLS];
     tn_glyph_t next[TN_MAX_CELLS];
     int valid;
+    /* a box of our own over the host's screen (setup code, messages) */
+    char overlay[RENDER_OVERLAY_LINES][RENDER_OVERLAY_COLS + 1];
+    int noverlay;
+    /* the pixel rows the last render_screen changed: y0 <= y < y1 */
+    int dirty_y0, dirty_y1;
 } render_t;
 
 /* The cell size for cols columns on a w-pixel-wide screen, and the rows
@@ -43,5 +50,10 @@ void render_fit(int w, int h, int cols, int *rows);
 /* Draw the screen; only cells that changed unless full.  Returns the
  * number of cells drawn. */
 int render_screen(render_t *r, const fb_t *fb, const tn_t *t, int full);
+
+/* A box in the bottom right corner over the host's screen, n lines of
+ * ASCII (the first in yellow); n = 0 takes it away.  Shown from the next
+ * render_screen. */
+void render_overlay(render_t *r, const char *const *lines, int n);
 
 #endif

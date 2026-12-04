@@ -73,12 +73,14 @@ static void usage(void)
 {
     fprintf(stderr,
         "usage: kiosk3270-dump [-s WxH] [-c COLS] [-g ROWSxCOLS] [-t TTYPE]\n"
-        "                      [-l LOGON] [-w SECONDS] [-o OUT.ppm] HOST PORT\n"
+        "                      [-l LOGON] [-w SECONDS] [-m 'LINE|LINE']\n"
+        "                      [-o OUT.ppm] HOST PORT\n"
         "  -s  display resolution (default 1920x1080)\n"
         "  -c  columns; the rows are what fits (default 132, or 80 on 4:3)\n"
         "  -g  exact screen size instead\n"
         "  -t  terminal type (default IBM-DYNAMIC)\n"
-        "  -l  text to log on with, e.g. 'LOGON APPLID(NEWS)'\n");
+        "  -l  text to log on with, e.g. 'LOGON APPLID(NEWS)'\n"
+        "  -m  a message box over the screen, lines split by |\n");
     exit(2);
 }
 
@@ -87,8 +89,9 @@ int main(int argc, char **argv)
     int w = 1920, h = 1080, cols = 0, rows = 0;
     double secs = 5;
     const char *ttype = "IBM-DYNAMIC", *logon = "", *outp = "screen.ppm";
+    char *box = NULL;
     int c;
-    while ((c = getopt(argc, argv, "s:c:g:t:l:w:o:")) != -1) {
+    while ((c = getopt(argc, argv, "s:c:g:t:l:w:o:m:")) != -1) {
         switch (c) {
         case 's': if (sscanf(optarg, "%dx%d", &w, &h) != 2) usage(); break;
         case 'c': cols = atoi(optarg); break;
@@ -98,6 +101,7 @@ int main(int argc, char **argv)
         case 'l': logon = optarg; break;
         case 'w': secs = atof(optarg); break;
         case 'o': outp = optarg; break;
+        case 'm': box = optarg; break;
         default: usage();
         }
     }
@@ -131,6 +135,14 @@ int main(int argc, char **argv)
     fprintf(stderr, "%d records, screen %dx%d\n", tn.records, tn.rows, tn.cols);
 
     fb_t fb = {calloc((size_t)w * h, 4), w, h, w};
+    if (box) {
+        const char *lines[RENDER_OVERLAY_LINES];
+        int n = 0;
+        for (char *l = strtok(box, "|"); l && n < RENDER_OVERLAY_LINES;
+             l = strtok(NULL, "|"))
+            lines[n++] = l;
+        render_overlay(&rd, lines, n);
+    }
     render_screen(&rd, &fb, &tn, 1);
     FILE *f = fopen(outp, "wb");
     if (!f) {

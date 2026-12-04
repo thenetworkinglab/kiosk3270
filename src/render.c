@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include <stdio.h>
 #include <string.h>
 
 #include "font.h"
@@ -161,6 +162,51 @@ static void cell(render_t *r, const fb_t *fb, int row, int col,
         fill(fb, x, y + r->ch - r->line, r->cw, r->line, fg);
 }
 
+void render_overlay(render_t *r, const char *const *lines, int n)
+{
+    if (n > RENDER_OVERLAY_LINES)
+        n = RENDER_OVERLAY_LINES;
+    r->noverlay = n;
+    for (int i = 0; i < n; i++)
+        snprintf(r->overlay[i], sizeof r->overlay[i], "%s", lines[i]);
+}
+
+/* the overlay's box, put into the cells about to be drawn */
+static void put_overlay(render_t *r, tn_glyph_t *g, int rows, int cols)
+{
+    int w = 0, h = r->noverlay + 2;
+    for (int i = 0; i < r->noverlay; i++)
+        if ((int)strlen(r->overlay[i]) > w)
+            w = (int)strlen(r->overlay[i]);
+    w += 4;
+    if (!r->noverlay || w > cols || h > rows)
+        return;
+    int top = rows - h - (rows > h + 1), left = cols - w - (cols > w + 1);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            tn_glyph_t *c = &g[(top + y) * cols + left + x];
+            int edge_y = y == 0 || y == h - 1, edge_x = x == 0 || x == w - 1;
+            c->hl = 0;
+            c->fg = TN_TURQUOISE;
+            if (edge_y && edge_x)
+                c->cp = y == 0 ? (x == 0 ? 0x250C : 0x2510)
+                               : (x == 0 ? 0x2514 : 0x2518);
+            else if (edge_y)
+                c->cp = 0x2500;
+            else if (edge_x)
+                c->cp = 0x2502;
+            else {
+                const char *line = r->overlay[y - 1];
+                int i = x - 2;
+                c->cp = i >= 0 && i < (int)strlen(line)
+                        ? (uint32_t)(unsigned char)line[i] : 0x20;
+                if (c->cp < 0x20 || c->cp > 0x7E)
+                    c->cp = '?';
+                c->fg = y == 1 ? TN_YELLOW : TN_WHITE;
+            }
+        }
+}
+
 int render_screen(render_t *r, const fb_t *fb, const tn_t *t, int full)
 {
     if (t->rows != r->rows || t->cols != r->cols
@@ -171,6 +217,9 @@ int render_screen(render_t *r, const fb_t *fb, const tn_t *t, int full)
         r->valid = 0;
     }
     tn_resolve(t, r->next);
+    put_overlay(r, r->next, t->rows, t->cols);
+    r->dirty_y0 = r->valid ? fb->h : 0;
+    r->dirty_y1 = r->valid ? 0 : fb->h;
     int n = t->rows * t->cols, drew = 0;
     for (int p = 0; p < n; p++) {
         const tn_glyph_t *g = &r->next[p];
@@ -181,6 +230,11 @@ int render_screen(render_t *r, const fb_t *fb, const tn_t *t, int full)
         cell(r, fb, p / t->cols, p % t->cols, g);
         r->shown[p] = *g;
         drew++;
+        int y = r->y0 + p / t->cols * r->ch;
+        if (y < r->dirty_y0)
+            r->dirty_y0 = y;
+        if (y + r->ch > r->dirty_y1)
+            r->dirty_y1 = y + r->ch;
     }
     r->valid = 1;
     return drew;

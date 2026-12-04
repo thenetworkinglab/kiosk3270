@@ -1,9 +1,11 @@
 [Unit]
 Description=kiosk3270 TN3270 display
-Wants=network-online.target
+# No waiting for the network: kiosk3270 shows how connecting goes, and
+# with no Wi-Fi it offers a network of its own for the setup page.
+After=NetworkManager.service
 # The screen is ours: start after the login prompt on tty1 and stop it,
 # so the two don't take turns drawing at boot.  (Log in over SSH.)
-After=network-online.target systemd-user-sessions.service getty@tty1.service
+After=systemd-user-sessions.service getty@tty1.service
 Conflicts=getty@tty1.service
 
 [Service]
