@@ -17,7 +17,9 @@ application on an old DVI monitor, but works with any TN3270 host.
   underscore, and the APL box-drawing characters (Graphic Escape), drawn
   so the lines join across cells.
 - **Logs on by itself** with a line of text such as
-  `LOGON APPLID(NEWS)`, and reconnects when the host goes away.
+  `LOGON APPLID(NEWS)`, and reconnects when the host goes away. While
+  the host is away, its message moves to a new place every minute so it
+  doesn't burn into the monitor.
 - **A setup page** for the host, the resolution and the Wi-Fi, from a
   phone. With no Wi-Fi it offers a Wi-Fi network of its own for it.
 - **Small and portable.** The 3270 code and the renderer are plain C

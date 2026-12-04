@@ -168,14 +168,40 @@ static void local_name(char *out, size_t size)
 /* -- screens of our own, drawn as a 3270 screen ------------------------------------------- */
 static char msg1[160], msg2[160];
 
-static void put_line(int row, const char *s, int fg)
+/* Our own screens can stay up for hours while the host is away, so they
+ * move to a new place now and then, so as not to burn into the monitor.
+ * The place is a fraction (0-1000) of the room left; the message keeps to
+ * one half of the screen and the setup box, if any, to the other. */
+#define DRIFT_MS 60000
+static int drift_x = 500, drift_y = 250;
+static uint32_t drift_at;
+
+static void drift(uint32_t now)
+{
+    uint32_t r = random32() % 701;
+    drift_at = now;
+    drift_x = (int)(random32() % 1001);
+    drift_y = (int)(r <= 350 ? r : r + 299);    /* 0-350 or 650-999 */
+}
+
+static int msg_len(const char *s)
 {
     int n = (int)strlen(s);
-    if (n > tn.cols - 4)
-        n = tn.cols - 4;
-    if (row < 0 || row >= tn.rows)
+    return n > tn.cols - 4 ? tn.cols - 4 : n;
+}
+
+/* s centred on column mid, but kept on the screen */
+static void put_line(int row, const char *s, int fg, int mid)
+{
+    int n = msg_len(s);
+    if (n <= 0 || row < 0 || row >= tn.rows)
         return;
-    int at = row * tn.cols + (tn.cols - n) / 2;
+    int x = mid - n / 2;
+    if (x > tn.cols - n)
+        x = tn.cols - n;
+    if (x < 0)
+        x = 0;
+    int at = row * tn.cols + x;
     for (int i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
         tn.buf[at + i].ch = c < 0x80 ? ascii_to_ebcdic[c] : 0x40;
@@ -188,11 +214,9 @@ static void draw_message(void)
     tn.rows = tn.alt_rows;
     tn.cols = tn.alt_cols;
     memset(tn.buf, 0, sizeof(tn_cell_t) * (size_t)(tn.rows * tn.cols));
-    int mid = tn.rows / 2 - 2;
-    put_line(mid, msg1, TN_YELLOW);
-    put_line(mid + 2, msg2, TN_TURQUOISE);
+    char line[260] = "";
     if (listen_fd >= 0) {
-        char name[80], addr[64], a[120], b[120], line[260];
+        char name[80], addr[64], a[120], b[120];
         local_name(name, sizeof name);
         page_url(a, sizeof a, name);
         if (address(addr, sizeof addr)) {
@@ -201,8 +225,18 @@ static void draw_message(void)
         } else {
             snprintf(line, sizeof line, "Settings: %s (no network yet)", a);
         }
-        put_line(mid + 5, line, TN_GREEN);
     }
+    int wide = msg_len(msg1), h = line[0] ? 6 : 3;
+    if (msg_len(msg2) > wide)
+        wide = msg_len(msg2);
+    if (msg_len(line) > wide)
+        wide = msg_len(line);
+    int top = tn.rows > h ? (tn.rows - h) * drift_y / 1000 : 0;
+    int room = tn.cols - 4 - wide;
+    int mid = 2 + wide / 2 + (room > 0 ? room * drift_x / 1000 : 0);
+    put_line(top, msg1, TN_YELLOW, mid);
+    put_line(top + 2, msg2, TN_TURQUOISE, mid);
+    put_line(top + 5, line, TN_GREEN, mid);
     tn.version++;
 }
 
@@ -644,6 +678,7 @@ int main(int argc, char **argv)
     if (cf.setup_port > 0)
         listen_fd = listen_on(cf.setup_port);
     wifi_init(&wifi, "wlan0", random32());
+    drift(now_ms());
     wifi_list(&wifi);
     uint32_t started = now_ms(), last_list = started, last_msg = started;
     int hotspot_tried = 0;
@@ -680,6 +715,8 @@ int main(int argc, char **argv)
         if (cstate != C_UP && (after(last_msg + 3000, now)
                                || wifi.version != wifi_seen)) {
             last_msg = now;
+            if (after(drift_at + DRIFT_MS, now))
+                drift(now);
             draw_message();
         }
         wifi_seen = wifi.version;
@@ -693,6 +730,9 @@ int main(int argc, char **argv)
         if (tn.version != shown || overlay_version != shown_overlay) {
             shown = tn.version;
             shown_overlay = overlay_version;
+            rd.overlay_move = cstate != C_UP;
+            rd.overlay_fx = 1000 - drift_x;
+            rd.overlay_fy = 1000 - drift_y;
             render_screen(&rd, &draw, &tn, 0);
             if (rd.dirty_y1 > rd.dirty_y0)
                 disp_show(&disp, &draw, rd.dirty_y0, rd.dirty_y1);

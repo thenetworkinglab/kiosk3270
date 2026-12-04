@@ -182,6 +182,10 @@ static void put_overlay(render_t *r, tn_glyph_t *g, int rows, int cols)
     if (!r->noverlay || w > cols || h > rows)
         return;
     int top = rows - h - (rows > h + 1), left = cols - w - (cols > w + 1);
+    if (r->overlay_move) {
+        top = (rows - h) * r->overlay_fy / 1000;
+        left = (cols - w) * r->overlay_fx / 1000;
+    }
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
             tn_glyph_t *c = &g[(top + y) * cols + left + x];
