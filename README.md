@@ -62,6 +62,10 @@ the monitor's USB port can power the Pi.
    sudo systemctl enable --now kiosk3270
    ```
 
+kiosk3270 takes the place of the login prompt on the monitor; log in
+over SSH. To have the prompt back, `sudo systemctl disable --now
+kiosk3270 && sudo systemctl start getty@tty1`.
+
 For snahost on another machine, let it accept connections from the LAN
 with `--tn3270-bind` (see snahost's README).
 

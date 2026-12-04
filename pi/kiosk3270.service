@@ -1,7 +1,10 @@
 [Unit]
 Description=kiosk3270 TN3270 display
 Wants=network-online.target
-After=network-online.target
+# The screen is ours: start after the login prompt on tty1 and stop it,
+# so the two don't take turns drawing at boot.  (Log in over SSH.)
+After=network-online.target systemd-user-sessions.service getty@tty1.service
+Conflicts=getty@tty1.service
 
 [Service]
 ExecStart=/usr/local/bin/kiosk3270 /boot/firmware/kiosk3270.conf
