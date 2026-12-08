@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# kiosk3270 on a Raspberry Pi Pico with a DVI output on GPIO 12-19
+# (e.g. Adafruit's PiCowbell HSTX DVI, or a Pico DVI Sock).
+#
+# Pico 2 W (RP2350): DVI from the HSTX block, a 640x480 frame buffer.
+#   export PICO_SDK_PATH=~/pico/pico-sdk
+#   cmake -S pico -B pico/build && cmake --build pico/build
+#
+# Pico W (RP2040): no HSTX, so PicoDVI (github.com/Wren6991/PicoDVI,
+# cloned to ~/pico/PicoDVI or -DPICODVI_PATH=...) in text mode.
+#   cmake -S pico -B pico/build-w -DPICO_BOARD=pico_w
+#   cmake --build pico/build-w
+#
+# then hold BOOTSEL, plug the Pico in, and copy the .uf2 to it.
+cmake_minimum_required(VERSION 3.13)
+
+set(PICO_BOARD pico2_w CACHE STRING "Board type")
+include(pico_sdk_import.cmake)
+
+project(kiosk3270_pico C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+pico_sdk_init()
+
+set(KIOSK_SRC ${CMAKE_CURRENT_LIST_DIR}/../src)
+set(FONT ${KIOSK_SRC}/font.c ${KIOSK_SRC}/font_data.c)
+
+if (PICO_PLATFORM STREQUAL "rp2040")
+    set(PICODVI_PATH "$ENV{HOME}/pico/PicoDVI" CACHE PATH "PicoDVI clone")
+    if (NOT EXISTS ${PICODVI_PATH}/software/libdvi/dvi.c)
+        message(FATAL_ERROR "PicoDVI not found at ${PICODVI_PATH}")
+    endif()
+    add_subdirectory(${PICODVI_PATH}/software/libdvi libdvi)
+    set(TERM ${PICODVI_PATH}/software/apps/colour_terminal)
+
+    # The test picture in text mode: 80x32 cells of 3270 font
+    add_executable(dvi_test_w dvi_test_w.c dvi_w.c textmode.c
+        test_screen.c ${TERM}/tmds_encode_font_2bpp.S ${FONT})
+    target_include_directories(dvi_test_w PRIVATE ${KIOSK_SRC} ${TERM}
+        ${PICODVI_PATH}/software/include)
+    target_compile_definitions(dvi_test_w PRIVATE
+        DVI_VERTICAL_REPEAT=1
+        DVI_DEFAULT_SERIAL_CONFIG=pico_sock_cfg
+        PICO_CORE1_STACK_SIZE=0x200)
+    target_compile_options(dvi_test_w PRIVATE -Wall)
+    target_link_libraries(dvi_test_w pico_stdlib pico_multicore libdvi)
+    pico_enable_stdio_usb(dvi_test_w 1)
+    pico_enable_stdio_uart(dvi_test_w 0)
+    pico_add_extra_outputs(dvi_test_w)
+else()
+    # A test picture: colour bars and the 3270 font, to check the board,
+    # the cable and the monitor before anything else.
+    add_executable(dvi_test dvi_test.c hstx_dvi.c ${FONT})
+    target_include_directories(dvi_test PRIVATE ${KIOSK_SRC})
+    target_compile_options(dvi_test PRIVATE -Wall -Wextra)
+    target_link_libraries(dvi_test pico_stdlib hardware_dma hardware_irq
+        hardware_clocks)
+    pico_enable_stdio_usb(dvi_test 1)
+    pico_enable_stdio_uart(dvi_test 0)
+    pico_add_extra_outputs(dvi_test)
+endif()
