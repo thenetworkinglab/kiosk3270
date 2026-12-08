@@ -13,6 +13,14 @@
 #define KIOSK_HOST "192.0.2.1"
 #define KIOSK_PORT 2323
 
+/* a fixed address for the kiosk, which skips DHCP and saves a few
+ * seconds at power-on; "" to get one by DHCP.  Pick one your router
+ * won't give to anything else (outside its DHCP range, or reserved). */
+#define KIOSK_IP ""
+#define KIOSK_NETMASK "255.255.255.0"
+#define KIOSK_GATEWAY "192.0.2.254"
+#define KIOSK_DNS "192.0.2.254"
+
 /* typed into the first screen and sent with ENTER; "" for none */
 #define KIOSK_LOGON "LOGON APPLID(NEWS)"
 

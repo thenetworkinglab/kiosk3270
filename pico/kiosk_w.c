@@ -3,13 +3,18 @@
  * host, log on, and show the screen as DVI text through PicoDVI.
  * Core 1 makes the picture; core 0 runs this loop, polling the Wi-Fi
  * chip and lwIP (no OS, no threads).  Settings come from
- * kiosk_config.h for now.  What it's doing also goes to USB serial. */
+ * kiosk_config.h for now.  What it's doing also goes to USB serial,
+ * with the time since power-on; the first boot's timeline is printed
+ * again once the host's screen is up, and whenever a key is pressed
+ * on the serial line. */
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 
+#include "lwip/dhcp.h"
 #include "lwip/dns.h"
 #include "lwip/ip_addr.h"
 #include "lwip/tcp.h"
@@ -19,6 +24,14 @@
 #include "screen_tn.h"
 #include "textmode.h"
 #include "tn3270.h"
+
+/* kiosk_config.h files from before there was a static address */
+#ifndef KIOSK_IP
+#define KIOSK_IP ""
+#define KIOSK_NETMASK ""
+#define KIOSK_GATEWAY ""
+#define KIOSK_DNS ""
+#endif
 
 #define JOIN_TIMEOUT_MS 30000
 #define DIAL_TIMEOUT_MS 15000
@@ -53,6 +66,45 @@ static uint32_t now_ms(void)
     return to_ms_since_boot(get_absolute_time());
 }
 
+/* the timeline: what happened when, from power-on, for the first boot
+ * (the serial line usually isn't being read that early) */
+#define MARKS 40
+static struct { uint32_t ms; char what[72]; } marks[MARKS];
+static int nmarks;
+
+static void mark(const char *fmt, ...)
+{
+    char what[72];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(what, sizeof what, fmt, ap);
+    va_end(ap);
+    uint32_t t = now_ms();
+    printf("[%3lu.%03lu] %s\n", (unsigned long)(t / 1000),
+           (unsigned long)(t % 1000), what);
+    if (nmarks < MARKS) {
+        marks[nmarks].ms = t;
+        snprintf(marks[nmarks].what, sizeof marks[nmarks].what, "%s", what);
+        nmarks++;
+    }
+}
+
+static void print_timeline(void)
+{
+    printf("\nkiosk3270: from power-on (seconds; +gap since the line "
+           "before)\n");
+    for (int i = 0; i < nmarks; i++) {
+        uint32_t t = marks[i].ms, gap = i ? t - marks[i - 1].ms : t;
+        printf("  %3lu.%03lu  +%2lu.%03lu  %s\n",
+               (unsigned long)(t / 1000), (unsigned long)(t % 1000),
+               (unsigned long)(gap / 1000), (unsigned long)(gap % 1000),
+               marks[i].what);
+    }
+    if (nmarks == MARKS)
+        printf("  (only the first %d events are kept)\n", MARKS);
+    printf("\n");
+}
+
 static void go(int s)
 {
     state = s;
@@ -70,8 +122,7 @@ static void say(const char *what, const char *more)
     screen_status(lines, nstatus, ++status_seed);
     status_at = now_ms();
     shown_records = -1;
-    printf("kiosk3270: %s%s%s\n", what, more ? " - " : "",
-           more ? more : "");
+    mark("%s%s%s", what, more ? " - " : "", more ? more : "");
 }
 
 static void retry(int s, const char *why)
@@ -142,8 +193,16 @@ static err_t on_recv(void *arg, struct tcp_pcb *p, struct pbuf *pb,
         retry(S_DIAL, "The host closed the connection");
         return r;
     }
+    int records = tn.records, logon = tn.logon_done, in3270 = tn.in3270;
     for (struct pbuf *q = pb; q; q = q->next)
         tn_input(&tn, q->payload, q->len);
+    if (!in3270 && tn.in3270)
+        mark("Telnet: in 3270 mode");
+    if (tn.records != records && tn.records <= 6)
+        mark("record %d from the host (%u bytes in this packet)",
+             tn.records, (unsigned)pb->tot_len);
+    if (!logon && tn.logon_done)
+        mark("logon typed and sent");
     tcp_recved(p, pb->tot_len);
     pbuf_free(pb);
     return ERR_OK;
@@ -237,8 +296,35 @@ static void resolve(void)
     err_t e = dns_gethostbyname(KIOSK_HOST, &host_ip, on_dns, NULL);
     if (e == ERR_OK)
         dial();
-    else if (e != ERR_INPROGRESS)
+    else if (e == ERR_INPROGRESS)
+        mark("looking up %s", KIOSK_HOST);
+    else
         retry(S_DIAL, "Can't look up " KIOSK_HOST);
+}
+
+/* After the Wi-Fi interface is (re)made: a fixed address instead of
+ * DHCP, if kiosk_config.h gives one.  The interface counts as up as
+ * soon as it has joined, so there's nothing to wait for. */
+static void static_address(void)
+{
+    ip4_addr_t ip, mask, gw, dns;
+    if (!KIOSK_IP[0])
+        return;
+    if (!ip4addr_aton(KIOSK_IP, &ip) || !ip4addr_aton(KIOSK_NETMASK, &mask)
+            || !ip4addr_aton(KIOSK_GATEWAY, &gw)) {
+        mark("KIOSK_IP, KIOSK_NETMASK or KIOSK_GATEWAY isn't an address; "
+             "using DHCP");
+        return;
+    }
+    struct netif *n = &cyw43_state.netif[CYW43_ITF_STA];
+    dhcp_stop(n);
+    netif_set_addr(n, &ip, &mask, &gw);
+    if (ip4addr_aton(KIOSK_DNS, &dns)) {
+        ip_addr_t d;
+        ip_addr_copy_from_ip4(d, dns);
+        dns_setserver(0, &d);
+    }
+    mark("fixed address %s, no DHCP", KIOSK_IP);
 }
 
 static void join(void)
@@ -256,8 +342,17 @@ static void join(void)
 
 static void step(void)
 {
+    static int last_link = 99, timeline_shown;
+    static const char *const link_names[] = {
+        "bad password", "no such network", "failed", "down",
+        "joined", "joined, no IP address yet", "up",
+    };
     uint32_t t = now_ms();
     int link = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
+    if (link != last_link && link >= -3 && link <= 3) {
+        mark("Wi-Fi link: %s", link_names[link + 3]);
+        last_link = link;
+    }
 
     if (state >= S_DIAL && state != S_WAIT && link != CYW43_LINK_UP) {
         hang_up();
@@ -270,11 +365,8 @@ static void step(void)
         break;
     case S_JOINING:
         if (link == CYW43_LINK_UP) {
-            char ip[48];
-            snprintf(ip, sizeof ip, "on Wi-Fi as %s",
-                     ip4addr_ntoa(netif_ip4_addr(
-                         &cyw43_state.netif[CYW43_ITF_STA])));
-            printf("kiosk3270: %s\n", ip);
+            mark("on Wi-Fi as %s", ip4addr_ntoa(netif_ip4_addr(
+                     &cyw43_state.netif[CYW43_ITF_STA])));
             go(S_DIAL);
         } else if (link == CYW43_LINK_BADAUTH) {
             retry(S_JOIN, "Wi-Fi: wrong password");
@@ -285,6 +377,7 @@ static void step(void)
         } else if (t - since > JOIN_TIMEOUT_MS) {
             cyw43_arch_disable_sta_mode();
             cyw43_arch_enable_sta_mode();
+            static_address();
             retry(S_JOIN, "Wi-Fi: no answer");
         }
         break;
@@ -304,9 +397,13 @@ static void step(void)
             screen_tn(&tn, glyphs);
             shown_version = tn.version;
             if (shown_records <= 0)
-                printf("kiosk3270: showing the host's %dx%d screen\n",
-                       tn.rows, tn.cols);
+                mark("showing the host's %dx%d screen (record %d)",
+                     tn.rows, tn.cols, tn.records);
             shown_records = tn.records;
+            if (!timeline_shown) {
+                timeline_shown = 1;
+                print_timeline();
+            }
         }
         break;
     case S_WAIT:
@@ -324,10 +421,13 @@ static void step(void)
 
 int main(void)
 {
+    mark("main");
     tm_font_init(64);
+    mark("font made");
     tm_clear(0);
     dvi_w_start();
     stdio_init_all();
+    mark("DVI started");
 
     say("Starting Wi-Fi", NULL);
     if (cyw43_arch_init_with_country(KIOSK_COUNTRY) != 0) {
@@ -336,10 +436,14 @@ int main(void)
             sleep_ms(1000);
     }
     cyw43_arch_enable_sta_mode();
+    static_address();
+    mark("Wi-Fi chip ready");
 
     for (;;) {
         cyw43_arch_poll();
         step();
+        if (getchar_timeout_us(0) != PICO_ERROR_TIMEOUT)
+            print_timeline();           /* any key on the serial line */
         cyw43_arch_wait_for_work_until(make_timeout_time_ms(10));
     }
 }
