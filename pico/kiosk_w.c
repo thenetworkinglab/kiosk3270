@@ -56,7 +56,7 @@ static ip_addr_t host_ip;
 static uint8_t pending[2048];           /* to the host, when lwIP is full */
 static size_t npending;
 
-static char status[3][96];
+static char status[4][96];
 static int nstatus;
 static unsigned status_seed;
 static uint32_t status_at;
@@ -111,28 +111,48 @@ static void go(int s)
     since = now_ms();
 }
 
-/* a message on the screen (and USB serial) instead of the host's */
-static void say(const char *what, const char *more)
+static void show_status(void)
 {
-    snprintf(status[0], sizeof status[0], "kiosk3270");
-    snprintf(status[1], sizeof status[1], "%s", what);
-    snprintf(status[2], sizeof status[2], "%s", more ? more : "");
-    nstatus = more ? 3 : 2;
-    const char *lines[3] = {status[0], status[1], status[2]};
+    const char *lines[4] = {status[0], status[1], status[2], status[3]};
     screen_status(lines, nstatus, ++status_seed);
     status_at = now_ms();
+}
+
+/* a message on the screen (and USB serial) instead of the host's:
+   what happened, an optional hint, and an optional last line */
+static void say_hint(const char *what, const char *hint, const char *more)
+{
+    nstatus = 0;
+    snprintf(status[nstatus++], sizeof status[0], "kiosk3270");
+    snprintf(status[nstatus++], sizeof status[0], "%s", what);
+    if (hint)
+        snprintf(status[nstatus++], sizeof status[0], "%s", hint);
+    if (more)
+        snprintf(status[nstatus++], sizeof status[0], "%s", more);
+    show_status();
     shown_records = -1;
-    mark("%s%s%s", what, more ? " - " : "", more ? more : "");
+    mark("%s%s%s%s%s", what, hint ? " - " : "", hint ? hint : "",
+         more ? " - " : "", more ? more : "");
+}
+
+static void say(const char *what, const char *more)
+{
+    say_hint(what, NULL, more);
+}
+
+static void retry_hint(int s, const char *why, const char *hint)
+{
+    char more[64];
+    snprintf(more, sizeof more, "trying again in %d s", RETRY_MS / 1000);
+    say_hint(why, hint, more);
+    after_wait = s;
+    wait_until = now_ms() + RETRY_MS;
+    go(S_WAIT);
 }
 
 static void retry(int s, const char *why)
 {
-    char more[64];
-    snprintf(more, sizeof more, "trying again in %d s", RETRY_MS / 1000);
-    say(why, more);
-    after_wait = s;
-    wait_until = now_ms() + RETRY_MS;
-    go(S_WAIT);
+    retry_hint(s, why, NULL);
 }
 
 static void flush_pending(void)
@@ -222,9 +242,28 @@ static void on_err(void *arg, err_t err)
     (void)arg;
     pcb = NULL;                         /* lwIP has freed it */
     npending = 0;
-    char why[48];
-    snprintf(why, sizeof why, "Connection lost (lwIP error %d)", err);
-    retry(S_DIAL, why);
+    char why[96], where[64];
+    snprintf(where, sizeof where, "%s:%d", KIOSK_HOST, KIOSK_PORT);
+    bool connecting = state == S_CONNECTING;
+    if (err == ERR_RST && connecting) {
+        /* the machine is there, but nothing answers on that port */
+        snprintf(why, sizeof why, "Nothing is listening on %s", where);
+        retry_hint(S_DIAL, why, "Is snahost running? Is the port right?");
+    } else if (err == ERR_RST) {
+        retry_hint(S_DIAL, "The host dropped the connection",
+                   "snahost may have stopped or restarted");
+    } else if (err == ERR_ABRT && connecting) {
+        snprintf(why, sizeof why, "No answer from %s", where);
+        retry_hint(S_DIAL, why, "Is the address right, and the machine on?");
+    } else if (err == ERR_ABRT) {
+        retry_hint(S_DIAL, "Lost touch with the host",
+                   "It stopped answering: off, asleep, or off the network");
+    } else if (err == ERR_CLSD) {
+        retry(S_DIAL, "The host closed the connection");
+    } else {
+        snprintf(why, sizeof why, "Connection lost (lwIP error %d)", err);
+        retry(S_DIAL, why);
+    }
 }
 
 static err_t on_connected(void *arg, struct tcp_pcb *p, err_t err)
@@ -388,7 +427,8 @@ static void step(void)
     case S_CONNECTING:
         if (t - since > DIAL_TIMEOUT_MS) {
             hang_up();
-            retry(S_DIAL, "No answer from " KIOSK_HOST);
+            retry_hint(S_DIAL, "No answer from " KIOSK_HOST,
+                       "Is the address right, and the machine on?");
         }
         break;
     case S_UP:
@@ -413,9 +453,7 @@ static void step(void)
     }
     /* a message box that stays up moves now and then */
     if (shown_records < 0 && t - status_at > MOVE_MS) {
-        const char *lines[3] = {status[0], status[1], status[2]};
-        screen_status(lines, nstatus, ++status_seed);
-        status_at = t;
+        show_status();
     }
 }
 
