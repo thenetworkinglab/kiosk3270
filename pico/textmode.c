@@ -13,6 +13,14 @@ uint8_t __attribute__((aligned(4))) tm_font[TM_CH][256];
 #define MX 3
 #define MY 7
 
+static int threshold_now = 64;
+static float scale, ox, oy;
+
+/* the codes from 0x80 up, and the characters they were made for */
+#define FIRST_EXTRA 0x80
+static uint32_t extra_cp[256 - FIRST_EXTRA];
+static int nextra;
+
 static void box(uint8_t c, int left, int right, int up, int down)
 {
     for (int y = 0; y < TM_CH; y++) {
@@ -29,32 +37,52 @@ static void box(uint8_t c, int left, int right, int up, int down)
     }
 }
 
+static void block(uint8_t c, int x0, int x1, int y0, int y1)
+{
+    for (int y = 0; y < TM_CH; y++) {
+        uint8_t row = 0;
+        if (y >= y0 && y < y1)
+            for (int x = x0; x < x1; x++)
+                row |= 1u << x;
+        tm_font[y][c] = row;
+    }
+}
+
+/* rasterize character cp into code c; 0 if the font hasn't got it */
+static int raster(uint8_t c, uint32_t cp)
+{
+    const font_t *f = &font3270;
+    const font_glyph_t *g = font_find(f, cp);
+    uint8_t cov[TM_CW * TM_CH];
+    if (!g)
+        return 0;
+    memset(cov, 0, sizeof cov);
+    font_raster(f, g, scale, ox, oy, cov, TM_CW, TM_CH);
+    for (int y = 0; y < TM_CH; y++) {
+        uint8_t row = 0;
+        for (int x = 0; x < TM_CW; x++)
+            if (cov[y * TM_CW + x] >= threshold_now)
+                row |= 1u << x;
+        tm_font[y][c] = row;
+    }
+    return 1;
+}
+
 void tm_font_init(int threshold)
 {
     const font_t *f = &font3270;
-    uint8_t cov[TM_CW * TM_CH];
     float sx = (float)TM_CW / f->advance;
     float sy = (float)TM_CH / (f->ascent - f->descent);
-    float scale = sx < sy ? sx : sy;
-    float ox = (TM_CW - scale * f->advance) / 2;
-    float oy = (TM_CH - scale * (f->ascent - f->descent)) / 2
-               + scale * f->ascent;
+    threshold_now = threshold;
+    scale = sx < sy ? sx : sy;
+    ox = (TM_CW - scale * f->advance) / 2;
+    oy = (TM_CH - scale * (f->ascent - f->descent)) / 2
+         + scale * f->ascent;
 
     memset(tm_font, 0, sizeof tm_font);
-    for (int c = 33; c < 127; c++) {
-        const font_glyph_t *g = font_find(f, (uint32_t)c);
-        if (!g)
-            continue;
-        memset(cov, 0, sizeof cov);
-        font_raster(f, g, scale, ox, oy, cov, TM_CW, TM_CH);
-        for (int y = 0; y < TM_CH; y++) {
-            uint8_t row = 0;
-            for (int x = 0; x < TM_CW; x++)
-                if (cov[y * TM_CW + x] >= threshold)
-                    row |= 1u << x;
-            tm_font[y][c] = row;
-        }
-    }
+    nextra = 0;
+    for (int c = 33; c < 127; c++)
+        raster((uint8_t)c, (uint32_t)c);
     box(TM_BOX_H, 1, 1, 0, 0);
     box(TM_BOX_V, 0, 0, 1, 1);
     box(TM_BOX_TL, 0, 1, 0, 1);
@@ -66,8 +94,46 @@ void tm_font_init(int threshold)
     box(TM_BOX_TT, 1, 1, 0, 1);
     box(TM_BOX_BT, 1, 1, 1, 0);
     box(TM_BOX_X, 1, 1, 1, 1);
-    for (int y = 0; y < TM_CH; y++)
-        tm_font[y][TM_BLOCK] = 0xff;
+    block(TM_BLOCK, 0, TM_CW, 0, TM_CH);
+    block(TM_BLOCK_UP, 0, TM_CW, 0, TM_CH / 2);
+    block(TM_BLOCK_DOWN, 0, TM_CW, TM_CH / 2, TM_CH);
+    block(TM_BLOCK_LEFT, 0, TM_CW / 2, 0, TM_CH);
+    block(TM_BLOCK_RIGHT, TM_CW / 2, TM_CW, 0, TM_CH);
+}
+
+uint8_t tm_glyph(uint32_t cp)
+{
+    if (cp >= 0x20 && cp < 0x7f)
+        return (uint8_t)cp;
+    switch (cp) {
+    case 0xA0: return ' ';
+    case 0x2500: return TM_BOX_H;
+    case 0x2502: return TM_BOX_V;
+    case 0x250C: return TM_BOX_TL;
+    case 0x2510: return TM_BOX_TR;
+    case 0x2514: return TM_BOX_BL;
+    case 0x2518: return TM_BOX_BR;
+    case 0x251C: return TM_BOX_LT;
+    case 0x2524: return TM_BOX_RT;
+    case 0x252C: return TM_BOX_TT;
+    case 0x2534: return TM_BOX_BT;
+    case 0x253C: return TM_BOX_X;
+    case 0x2588: return TM_BLOCK;
+    case 0x2580: return TM_BLOCK_UP;
+    case 0x2584: return TM_BLOCK_DOWN;
+    case 0x258C: return TM_BLOCK_LEFT;
+    case 0x2590: return TM_BLOCK_RIGHT;
+    }
+    for (int i = 0; i < nextra; i++)
+        if (extra_cp[i] == cp)
+            return (uint8_t)(FIRST_EXTRA + i);
+    if (nextra >= 256 - FIRST_EXTRA)
+        return '?';
+    uint8_t c = (uint8_t)(FIRST_EXTRA + nextra);
+    if (!raster(c, cp))
+        return '?';
+    extra_cp[nextra++] = cp;
+    return c;
 }
 
 uint8_t tm_rgb(uint32_t xrgb)

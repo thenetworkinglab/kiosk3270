@@ -46,6 +46,35 @@ if (PICO_PLATFORM STREQUAL "rp2040")
     pico_enable_stdio_usb(dvi_test_w 1)
     pico_enable_stdio_uart(dvi_test_w 0)
     pico_add_extra_outputs(dvi_test_w)
+
+    # The kiosk: Wi-Fi, TN3270, the host's screen in text mode.  Its
+    # settings are in kiosk_config.h (copy kiosk_config.example.h).
+    if (EXISTS ${CMAKE_CURRENT_LIST_DIR}/kiosk_config.h)
+        add_executable(kiosk3270_w kiosk_w.c dvi_w.c textmode.c
+            screen_tn.c ${TERM}/tmds_encode_font_2bpp.S ${FONT}
+            ${KIOSK_SRC}/tn3270.c ${KIOSK_SRC}/charset.c)
+        target_include_directories(kiosk3270_w PRIVATE
+            ${CMAKE_CURRENT_LIST_DIR} ${KIOSK_SRC} ${TERM}
+            ${PICODVI_PATH}/software/include)
+        target_compile_definitions(kiosk3270_w PRIVATE
+            DVI_VERTICAL_REPEAT=1
+            DVI_DEFAULT_SERIAL_CONFIG=pico_sock_cfg
+            PICO_CORE1_STACK_SIZE=0x200
+            TN_MAX_CELLS=4096
+            TN_MAX_RECORD=16384
+            # the Wi-Fi chip's bus clock, from 252 MHz: the usual speed
+            CYW43_PIO_CLOCK_DIV_INT=4
+            CYW43_HOST_NAME="kiosk3270")
+        target_compile_options(kiosk3270_w PRIVATE -Wall)
+        target_link_libraries(kiosk3270_w pico_stdlib pico_multicore
+            pico_cyw43_arch_lwip_poll libdvi)
+        pico_enable_stdio_usb(kiosk3270_w 1)
+        pico_enable_stdio_uart(kiosk3270_w 0)
+        pico_add_extra_outputs(kiosk3270_w)
+    else()
+        message(STATUS "No pico/kiosk_config.h: not building kiosk3270_w "
+            "(copy kiosk_config.example.h and fill it in)")
+    endif()
 else()
     # A test picture: colour bars and the 3270 font, to check the board,
     # the cable and the monitor before anything else.

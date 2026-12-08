@@ -9,8 +9,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef TN_MAX_CELLS
 #define TN_MAX_CELLS 16384      /* 14-bit addressing */
+#endif
+#ifndef TN_MAX_RECORD
 #define TN_MAX_RECORD 32768
+#endif
 
 /* cell flags */
 #define TN_FA 0x01              /* a field attribute; ch is the attribute */

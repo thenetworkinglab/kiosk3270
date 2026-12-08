@@ -10,3 +10,4 @@ tests/test_setup
 __pycache__/
 pico/build/
 pico/build-w/
+pico/kiosk_config.h

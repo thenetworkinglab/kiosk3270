@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* DVI on the RP2040 with PicoDVI: the system clock runs at the TMDS
  * bit rate (252 MHz for 640x480 60 Hz), and core 1 does nothing but
- * encode the text screen a scanline at a time and keep the PIO fed. */
+ * encode the text screen a scanline at a time and keep the PIO fed.
+ * Everything core 1 runs is in RAM: a wait for flash while core 0 is
+ * busy in it makes a line late, which shows as a flash of red (the
+ * last of the three colours made). */
 #include "dvi_w.h"
 
 #include "hardware/clocks.h"
@@ -14,6 +17,7 @@
 #include "dvi.h"
 #include "dvi_serialiser.h"
 #include "tmds_encode_font_2bpp.h"
+#include "util_queue_u32_inline.h"
 
 #include "textmode.h"
 
@@ -25,18 +29,25 @@ static void __not_in_flash_func(core1_main)(void)
     dvi_register_irqs_this_core(&dvi0, DMA_IRQ_0);
     dvi_start(&dvi0);
     for (;;) {
+        /* counters, not y / TM_CH: the RP2040 divides in a library
+         * routine, and that might be in flash */
+        const uint8_t *chars = tm_chars;
+        const uint32_t *colours = tm_colours;
+        uint line = 0;
         for (uint y = 0; y < TM_H; y++) {
             uint32_t *tmdsbuf;
-            uint row = y / TM_CH;
-            queue_remove_blocking(&dvi0.q_tmds_free, &tmdsbuf);
+            queue_remove_blocking_u32(&dvi0.q_tmds_free, &tmdsbuf);
             for (uint plane = 0; plane < 3; plane++)
-                tmds_encode_font_2bpp(
-                    &tm_chars[row * TM_COLS],
-                    &tm_colours[row * TM_ROW_WORDS
-                                + plane * TM_PLANE_WORDS],
+                tmds_encode_font_2bpp(chars,
+                    colours + plane * TM_PLANE_WORDS,
                     tmdsbuf + plane * (TM_W / DVI_SYMBOLS_PER_WORD),
-                    TM_W, tm_font[y % TM_CH]);
-            queue_add_blocking(&dvi0.q_tmds_valid, &tmdsbuf);
+                    TM_W, tm_font[line]);
+            queue_add_blocking_u32(&dvi0.q_tmds_valid, &tmdsbuf);
+            if (++line == TM_CH) {
+                line = 0;
+                chars += TM_COLS;
+                colours += TM_ROW_WORDS;
+            }
         }
         frames++;
     }
