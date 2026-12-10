@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* An 80x32 text screen for the RP2040 (no frame buffer: 264 KB is too
- * little): a byte and an RGB222 foreground/background pair for each
- * cell, and a 1-bit font of 256 glyphs, 8x15, made from the 3270 font.
- * PicoDVI's colour-terminal encoder turns it into DVI a scanline at a
- * time (dvi_w.c); nothing here needs the Pico, so the Mac can draw it
- * too. */
+/* An 80x32 text screen of 8x15 cells in the 3270 font.
+ *
+ * RP2040 (textmode.c; no frame buffer: 264 KB is too little): a byte
+ * and an RGB222 foreground/background pair for each cell, and a 1-bit
+ * font of 256 glyphs.  PicoDVI's colour-terminal encoder turns it into
+ * DVI a scanline at a time (dvi_w.c); nothing in it needs the Pico, so
+ * the Mac can draw it too.
+ *
+ * RP2350 (textmode_fb.c): the same calls draw smooth glyphs into the
+ * HSTX frame buffer in RGB332; the arrays below aren't used. */
 #ifndef KIOSK_TEXTMODE_H
 #define KIOSK_TEXTMODE_H
 
@@ -41,7 +45,7 @@ void tm_font_init(int threshold);
  * such character or no codes left. */
 uint8_t tm_glyph(uint32_t cp);
 
-/* 0x00RRGGBB to RGB222 */
+/* 0x00RRGGBB to the screen's colours: RGB222, or RGB332 on the RP2350 */
 uint8_t tm_rgb(uint32_t xrgb);
 
 void tm_put(int col, int row, uint8_t c, uint8_t fg, uint8_t bg);

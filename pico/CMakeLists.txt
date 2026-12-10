@@ -86,4 +86,27 @@ else()
     pico_enable_stdio_usb(dvi_test 1)
     pico_enable_stdio_uart(dvi_test 0)
     pico_add_extra_outputs(dvi_test)
+
+    # The kiosk, as on the Pico W but with smooth glyphs in a frame
+    # buffer.  Same kiosk_config.h.
+    if (EXISTS ${CMAKE_CURRENT_LIST_DIR}/kiosk_config.h)
+        add_executable(kiosk3270_2w kiosk_w.c hstx_dvi.c textmode_fb.c
+            screen_tn.c ${FONT} ${KIOSK_SRC}/tn3270.c ${KIOSK_SRC}/charset.c)
+        target_include_directories(kiosk3270_2w PRIVATE
+            ${CMAKE_CURRENT_LIST_DIR} ${KIOSK_SRC})
+        target_compile_definitions(kiosk3270_2w PRIVATE
+            TN_MAX_CELLS=4096
+            TN_MAX_RECORD=16384
+            CYW43_HOST_NAME="kiosk3270")
+        target_compile_options(kiosk3270_2w PRIVATE -Wall)
+        target_link_libraries(kiosk3270_2w pico_stdlib
+            pico_cyw43_arch_lwip_poll hardware_dma hardware_irq
+            hardware_clocks)
+        pico_enable_stdio_usb(kiosk3270_2w 1)
+        pico_enable_stdio_uart(kiosk3270_2w 0)
+        pico_add_extra_outputs(kiosk3270_2w)
+    else()
+        message(STATUS "No pico/kiosk_config.h: not building kiosk3270_2w "
+            "(copy kiosk_config.example.h and fill it in)")
+    endif()
 endif()

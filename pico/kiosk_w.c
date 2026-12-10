@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* kiosk3270 on a Pico W (RP2040): join Wi-Fi, connect to the TN3270
- * host, log on, and show the screen as DVI text through PicoDVI.
- * Core 1 makes the picture; core 0 runs this loop, polling the Wi-Fi
- * chip and lwIP (no OS, no threads).  Settings come from
+/* kiosk3270 on a Pico W or Pico 2 W: join Wi-Fi, connect to the TN3270
+ * host, log on, and show the screen as DVI text.  On the Pico W
+ * (RP2040) core 1 makes the picture through PicoDVI; on the Pico 2 W
+ * (RP2350) the HSTX block sends a frame buffer by DMA.  Core 0 runs
+ * this loop, polling the Wi-Fi chip and lwIP (no OS, no threads).  Settings come from
  * kiosk_config.h for now.  What it's doing also goes to USB serial,
  * with the time since power-on; the first boot's timeline is printed
  * again once the host's screen is up, and whenever a key is pressed
@@ -19,7 +20,11 @@
 #include "lwip/ip_addr.h"
 #include "lwip/tcp.h"
 
+#if PICO_RP2350
+#include "hstx_dvi.h"
+#else
 #include "dvi_w.h"
+#endif
 #include "kiosk_config.h"
 #include "screen_tn.h"
 #include "textmode.h"
@@ -463,7 +468,11 @@ int main(void)
     tm_font_init(64);
     mark("font made");
     tm_clear(0);
+#if PICO_RP2350
+    dvi_start();
+#else
     dvi_w_start();
+#endif
     stdio_init_all();
     mark("DVI started");
 
