@@ -37,7 +37,11 @@ void test_screen(void)
     tm_put(TM_COLS - 1, TM_ROWS - 1, TM_BOX_BR, white, black);
 
     tm_text(3, 2, "kiosk3270", green, black);
+#ifdef KIOSK_HSTX
+    tm_text(14, 2, "Pico 2 W (RP2350) + HSTX, smooth text", turq, black);
+#else
     tm_text(14, 2, "Pico W (RP2040) + PicoDVI text mode", turq, black);
+#endif
 
     /* colour bars: blocks of each colour, named underneath */
     for (int i = 0; i < 8; i++) {
@@ -48,9 +52,12 @@ void test_screen(void)
         tm_text(3 + i * 9, 8, names[i], col, black);
     }
 
-    /* a ruler and the character set, 78 columns inside the frame */
-    tm_text(1, 10, "1234567890123456789012345678901234567890"
-                   "12345678901234567890123456789012345678", yellow, black);
+    /* a ruler across the inside of the frame, and the character set */
+    char ruler[TM_COLS + 1];
+    for (int c = 0; c < TM_COLS - 2; c++)
+        ruler[c] = (char)('0' + (c + 1) % 10);
+    ruler[TM_COLS - 2] = 0;
+    tm_text(1, 10, ruler, yellow, black);
     tm_text(1, 12, "The quick brown fox jumps over the lazy dog. "
                    "0123456789!\"#$%&'()*+,-./:;<=", white, black);
     tm_text(1, 13, "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG. "
@@ -76,7 +83,10 @@ void test_screen(void)
     tm_text(x0 + 2, y0 + 1, "HEADLINES", yellow, black);
     tm_text(x0 + 2, y0 + 3, "Box lines drawn into the cells", white,
             black);
-    tm_text(x0 + 2, y0 + 4, "80x32 at 640x480, 60 Hz", blue, black);
+    char mode[48];
+    snprintf(mode, sizeof mode, "%dx%d at %dx%d, 60 Hz", TM_COLS, TM_ROWS,
+             TM_W, TM_H);
+    tm_text(x0 + 2, y0 + 4, mode, blue, black);
 
     /* reverse video, like a 3270 field */
     tm_text(47, 16, " REVERSE ", black, green);

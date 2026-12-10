@@ -2,7 +2,7 @@
 # kiosk3270 on a Raspberry Pi Pico with a DVI output on GPIO 12-19
 # (e.g. Adafruit's PiCowbell HSTX DVI, or a Pico DVI Sock).
 #
-# Pico 2 W (RP2350): DVI from the HSTX block, a 640x480 frame buffer.
+# Pico 2 W (RP2350): DVI from the HSTX block, 800x600, 100x40 text.
 #   export PICO_SDK_PATH=~/pico/pico-sdk
 #   cmake -S pico -B pico/build && cmake --build pico/build
 #
@@ -76,32 +76,40 @@ if (PICO_PLATFORM STREQUAL "rp2040")
             "(copy kiosk_config.example.h and fill it in)")
     endif()
 else()
-    # A test picture: colour bars and the 3270 font, to check the board,
-    # the cable and the monitor before anything else.
-    add_executable(dvi_test dvi_test.c hstx_dvi.c ${FONT})
+    # 800x600 text: 100x40 cells of smooth 8x15 glyphs, each scanline
+    # made on core 1 as it's sent (no frame buffer).
+    set(HSTX_DEFS KIOSK_HSTX=1 TM_COLS=100 TM_ROWS=40 TM_CW=8 TM_CH=15)
+    set(HSTX_LIBS pico_stdlib pico_multicore hardware_dma hardware_irq
+        hardware_clocks hardware_vreg)
+
+    # A test picture: frame, colour bars, the 3270 font and a counter,
+    # to check the board, the cable and the monitor before anything else.
+    add_executable(dvi_test dvi_test.c hstx_dvi.c textmode_hstx.c
+        test_screen.c ${FONT})
     target_include_directories(dvi_test PRIVATE ${KIOSK_SRC})
+    target_compile_definitions(dvi_test PRIVATE ${HSTX_DEFS})
     target_compile_options(dvi_test PRIVATE -Wall -Wextra)
-    target_link_libraries(dvi_test pico_stdlib hardware_dma hardware_irq
-        hardware_clocks)
+    target_link_libraries(dvi_test ${HSTX_LIBS})
     pico_enable_stdio_usb(dvi_test 1)
     pico_enable_stdio_uart(dvi_test 0)
     pico_add_extra_outputs(dvi_test)
 
-    # The kiosk, as on the Pico W but with smooth glyphs in a frame
-    # buffer.  Same kiosk_config.h.
+    # The kiosk, as on the Pico W.  Same kiosk_config.h.
     if (EXISTS ${CMAKE_CURRENT_LIST_DIR}/kiosk_config.h)
-        add_executable(kiosk3270_2w kiosk_w.c hstx_dvi.c textmode_fb.c
+        add_executable(kiosk3270_2w kiosk_w.c hstx_dvi.c textmode_hstx.c
             screen_tn.c ${FONT} ${KIOSK_SRC}/tn3270.c ${KIOSK_SRC}/charset.c)
         target_include_directories(kiosk3270_2w PRIVATE
             ${CMAKE_CURRENT_LIST_DIR} ${KIOSK_SRC})
         target_compile_definitions(kiosk3270_2w PRIVATE
+            ${HSTX_DEFS}
             TN_MAX_CELLS=4096
-            TN_MAX_RECORD=16384
+            TN_MAX_RECORD=32768
+            # the Wi-Fi chip's bus clock, from 200 MHz: 33 MHz
+            CYW43_PIO_CLOCK_DIV_INT=3
             CYW43_HOST_NAME="kiosk3270")
         target_compile_options(kiosk3270_2w PRIVATE -Wall)
-        target_link_libraries(kiosk3270_2w pico_stdlib
-            pico_cyw43_arch_lwip_poll hardware_dma hardware_irq
-            hardware_clocks)
+        target_link_libraries(kiosk3270_2w ${HSTX_LIBS}
+            pico_cyw43_arch_lwip_poll)
         pico_enable_stdio_usb(kiosk3270_2w 1)
         pico_enable_stdio_uart(kiosk3270_2w 0)
         pico_add_extra_outputs(kiosk3270_2w)

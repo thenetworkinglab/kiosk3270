@@ -7,17 +7,21 @@
  * DVI a scanline at a time (dvi_w.c); nothing in it needs the Pico, so
  * the Mac can draw it too.
  *
- * RP2350 (textmode_fb.c): the same calls draw smooth glyphs into the
- * HSTX frame buffer in RGB332; the arrays below aren't used. */
+ * RP2350 (textmode_hstx.c): the same calls, but smooth glyphs in
+ * RGB332, kept as cells of ready-drawn glyphs that tm_line() turns into
+ * a scanline as HSTX sends it (100x40 at 800x600); the arrays below
+ * aren't used. */
 #ifndef KIOSK_TEXTMODE_H
 #define KIOSK_TEXTMODE_H
 
 #include <stdint.h>
 
+#ifndef TM_COLS
 #define TM_COLS 80
 #define TM_ROWS 32
 #define TM_CW 8
 #define TM_CH 15
+#endif
 #define TM_W (TM_COLS * TM_CW)          /* 640 */
 #define TM_H (TM_ROWS * TM_CH)          /* 480 */
 #define TM_PLANE_WORDS (TM_ROWS * TM_COLS * 4 / 32)
@@ -51,6 +55,9 @@ uint8_t tm_rgb(uint32_t xrgb);
 void tm_put(int col, int row, uint8_t c, uint8_t fg, uint8_t bg);
 void tm_text(int col, int row, const char *s, uint8_t fg, uint8_t bg);
 void tm_clear(uint8_t bg);
+
+/* RP2350: scanline y (0 to TM_H-1) into dst, TM_W/4 words */
+void tm_line(unsigned y, uint32_t *dst);
 
 /* the pixel at x, y as 0x00RRGGBB, for drawing the screen off the Pico */
 uint32_t tm_pixel(int x, int y);

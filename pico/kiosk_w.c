@@ -2,7 +2,8 @@
 /* kiosk3270 on a Pico W or Pico 2 W: join Wi-Fi, connect to the TN3270
  * host, log on, and show the screen as DVI text.  On the Pico W
  * (RP2040) core 1 makes the picture through PicoDVI; on the Pico 2 W
- * (RP2350) the HSTX block sends a frame buffer by DMA.  Core 0 runs
+ * (RP2350) core 1 makes each scanline as the HSTX block sends it, at
+ * 800x600.  Core 0 runs
  * this loop, polling the Wi-Fi chip and lwIP (no OS, no threads).  Settings come from
  * kiosk_config.h for now.  What it's doing also goes to USB serial,
  * with the time since power-on; the first boot's timeline is printed
@@ -469,7 +470,7 @@ int main(void)
     mark("font made");
     tm_clear(0);
 #if PICO_RP2350
-    dvi_start();
+    dvi_start(tm_line);
 #else
     dvi_w_start();
 #endif
