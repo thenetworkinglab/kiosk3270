@@ -3,17 +3,23 @@
  * raspberrypi/pico-examples: two DMA channels take turns feeding the
  * HSTX FIFO a scanline each (sync symbols as raw words, pixels through
  * HSTX's own TMDS encoder), and an interrupt aims the idle one at the
- * line after next. */
+ * line after next.  Unlike the example, an active line is one transfer
+ * (commands and pixels together in a line buffer), so the interrupt has
+ * a whole line to answer in, not the microsecond or so between the two
+ * halves; and if it's ever late anyway, dvi_check() starts again. */
 #include "hstx_dvi.h"
 
 #include "hardware/clocks.h"
 #include "hardware/dma.h"
 #include "hardware/gpio.h"
 #include "hardware/irq.h"
+#include "hardware/resets.h"
 #include "hardware/structs/bus_ctrl.h"
 #include "hardware/structs/hstx_ctrl.h"
 #include "hardware/structs/hstx_fifo.h"
 #include "pico/stdlib.h"
+
+#include <string.h>
 
 uint8_t __attribute__((aligned(4))) dvi_fb[DVI_W * DVI_H];
 
@@ -43,21 +49,33 @@ uint8_t __attribute__((aligned(4))) dvi_fb[DVI_W * DVI_H];
 #define HSTX_CMD_TMDS       (0x2u << 12)
 #define HSTX_CMD_NOP        (0xfu << 12)
 
-static uint32_t vblank_vsync_off[] = {
-    HSTX_CMD_RAW_REPEAT | H_FRONT, SYNC_V1_H1,
-    HSTX_CMD_RAW_REPEAT | H_SYNC, SYNC_V1_H0,
-    HSTX_CMD_RAW_REPEAT | (H_BACK + H_ACTIVE), SYNC_V1_H1,
-    HSTX_CMD_NOP
-};
+#define HSTX_CMD_RAW        (0x0u << 12)
 
-static uint32_t vblank_vsync_on[] = {
-    HSTX_CMD_RAW_REPEAT | H_FRONT, SYNC_V0_H1,
-    HSTX_CMD_RAW_REPEAT | H_SYNC, SYNC_V0_H0,
-    HSTX_CMD_RAW_REPEAT | (H_BACK + H_ACTIVE), SYNC_V0_H1,
-    HSTX_CMD_NOP
-};
+/* A blank line ends in TAIL single raw symbols rather than all in one
+ * repeat, so its transfer, like an active line's, only finishes as the
+ * line itself is nearly done (the FIFO holds 8 words): the interrupt
+ * then always has about a line in hand, even going from the last active
+ * line to the first blank one. */
+#define TAIL 16
+#define BLANK_WORDS (7 + TAIL)
+static uint32_t vblank_vsync_off[BLANK_WORDS], vblank_vsync_on[BLANK_WORDS];
 
-static uint32_t vactive_line[] = {
+static void blank_line(uint32_t *l, uint32_t sync_h1, uint32_t sync_h0)
+{
+    *l++ = HSTX_CMD_RAW_REPEAT | H_FRONT;
+    *l++ = sync_h1;
+    *l++ = HSTX_CMD_RAW_REPEAT | H_SYNC;
+    *l++ = sync_h0;
+    *l++ = HSTX_CMD_RAW_REPEAT | (H_BACK + H_ACTIVE - TAIL);
+    *l++ = sync_h1;
+    *l++ = HSTX_CMD_RAW | TAIL;
+    for (int i = 0; i < TAIL; i++)
+        *l++ = sync_h1;
+}
+
+/* An active line goes as one transfer from a line buffer: these sync
+ * commands, then the line's pixels, copied from dvi_fb. */
+static const uint32_t vactive_cmds[] = {
     HSTX_CMD_RAW_REPEAT | H_FRONT, SYNC_V1_H1,
     HSTX_CMD_NOP,
     HSTX_CMD_RAW_REPEAT | H_SYNC, SYNC_V1_H0,
@@ -65,42 +83,61 @@ static uint32_t vactive_line[] = {
     HSTX_CMD_RAW_REPEAT | H_BACK, SYNC_V1_H1,
     HSTX_CMD_TMDS | H_ACTIVE
 };
+#define NCMDS count_of(vactive_cmds)
+#define LINE_WORDS (NCMDS + DVI_W / 4)
 
-static uint ch_ping, ch_pong;
-static bool pong;
-static uint v_line = 2;               /* the two channels start on 0, 1 */
-static bool cmdlist_posted;
-static volatile uint32_t frames;
+/* Two DMA channels, each chained to the other, send a whole scanline a
+ * transfer, each finishing near its line's end, so each has a full line
+ * (about 30 us) to be set up for the line after next.  Each has its own line buffer. */
+static uint ch[2];
+static uint32_t linebuf[2][LINE_WORDS];
+static uint next;                     /* the channel that finishes next */
+static uint v_line;                   /* the line after the two queued */
+static volatile uint32_t frames, restarts;
+static volatile bool broken;
+static bool started;
+
+/* set channel i up to send line v (not started: the other one starts it) */
+static void __not_in_flash_func(aim)(uint i, uint v)
+{
+    dma_channel_hw_t *c = &dma_hw->ch[ch[i]];
+    if (v >= V_FRONT && v < V_FRONT + V_SYNC) {
+        c->read_addr = (uintptr_t)vblank_vsync_on;
+        c->transfer_count = count_of(vblank_vsync_on);
+    } else if (v < V_FRONT + V_SYNC + V_BACK) {
+        c->read_addr = (uintptr_t)vblank_vsync_off;
+        c->transfer_count = count_of(vblank_vsync_off);
+    } else {
+        const uint32_t *src = (const uint32_t *)
+            &dvi_fb[(v - (V_TOTAL - V_ACTIVE)) * DVI_W];
+        uint32_t *dst = &linebuf[i][NCMDS];
+        for (uint k = 0; k < DVI_W / 4; k += 4) {
+            dst[k] = src[k];
+            dst[k + 1] = src[k + 1];
+            dst[k + 2] = src[k + 2];
+            dst[k + 3] = src[k + 3];
+        }
+        c->read_addr = (uintptr_t)linebuf[i];
+        c->transfer_count = LINE_WORDS;
+    }
+}
 
 static void __not_in_flash_func(dma_irq)(void)
 {
-    uint ch_num = pong ? ch_pong : ch_ping;
-    dma_channel_hw_t *ch = &dma_hw->ch[ch_num];
-    dma_hw->ints1 = 1u << ch_num;
-    pong = !pong;
-
-    if (v_line >= V_FRONT && v_line < V_FRONT + V_SYNC) {
-        ch->read_addr = (uintptr_t)vblank_vsync_on;
-        ch->transfer_count = count_of(vblank_vsync_on);
-    } else if (v_line < V_FRONT + V_SYNC + V_BACK) {
-        ch->read_addr = (uintptr_t)vblank_vsync_off;
-        ch->transfer_count = count_of(vblank_vsync_off);
-    } else if (!cmdlist_posted) {
-        /* an active line goes as two transfers: the syncs, then pixels */
-        ch->read_addr = (uintptr_t)vactive_line;
-        ch->transfer_count = count_of(vactive_line);
-        cmdlist_posted = true;
-    } else {
-        ch->read_addr = (uintptr_t)&dvi_fb[(v_line - (V_TOTAL - V_ACTIVE))
-                                           * DVI_W];
-        ch->transfer_count = DVI_W / sizeof(uint32_t);
-        cmdlist_posted = false;
+    uint i = next;
+    dma_hw->ints1 = 1u << ch[i];
+    /* still busy means the other channel finished and restarted this one
+     * before it was set up: the picture's out of step; dvi_check() starts
+     * it again */
+    if (broken || (dma_hw->ch[ch[i]].ctrl_trig & DMA_CH0_CTRL_TRIG_BUSY_BITS)) {
+        broken = true;
+        return;
     }
-    if (!cmdlist_posted) {
-        v_line = (v_line + 1) % V_TOTAL;
-        if (v_line == 0)
-            frames++;
-    }
+    aim(i, v_line);
+    next = i ^ 1;
+    v_line = (v_line + 1) % V_TOTAL;
+    if (v_line == 0)
+        frames++;
 }
 
 uint32_t dvi_frames(void)
@@ -108,13 +145,15 @@ uint32_t dvi_frames(void)
     return frames;
 }
 
-void dvi_start(void)
+uint32_t dvi_restarts(void)
 {
-    /* 126 MHz: 1512 MHz VCO / 6 / 2.  HSTX runs off clk_sys. */
-    set_sys_clock_khz(126000, true);
-    clock_configure_undivided(clk_hstx, 0,
-                              CLOCKS_CLK_HSTX_CTRL_AUXSRC_VALUE_CLK_SYS,
-                              clock_get_hz(clk_sys));
+    return restarts;
+}
+
+static void stream_start(void)
+{
+    reset_block_num(RESET_HSTX);
+    unreset_block_num_wait_blocking(RESET_HSTX);
 
     /* RGB332 through the TMDS encoder: red 3 bits, green 3, blue 2 */
     hstx_ctrl_hw->expand_tmds =
@@ -152,32 +191,77 @@ void dvi_start(void)
         hstx_ctrl_hw->bit[bit] = sel;
         hstx_ctrl_hw->bit[bit + 1] = sel | HSTX_CTRL_BIT0_INV_BITS;
     }
+
+    for (uint i = 0; i < 2; i++) {
+        memcpy(linebuf[i], vactive_cmds, sizeof vactive_cmds);
+        dma_channel_config c = dma_channel_get_default_config(ch[i]);
+        channel_config_set_chain_to(&c, ch[i ^ 1]);
+        channel_config_set_dreq(&c, DREQ_HSTX);
+        dma_channel_configure(ch[i], &c, &hstx_fifo_hw->fifo,
+                              vblank_vsync_off, count_of(vblank_vsync_off),
+                              false);
+    }
+    /* lines 0 and 1 are blank; the interrupts then go 2, 3, ... */
+    next = 0;
+    v_line = 2;
+    broken = false;
+    dma_hw->ints1 = (1u << ch[0]) | (1u << ch[1]);
+    dma_hw->inte1 |= (1u << ch[0]) | (1u << ch[1]);
+    irq_set_enabled(DMA_IRQ_1, true);
+    dma_channel_start(ch[0]);
+}
+
+static void stream_stop(void)
+{
+    irq_set_enabled(DMA_IRQ_1, false);
+    for (uint i = 0; i < 2; i++) {
+        /* unchain first, or aborting one can start the other */
+        dma_channel_hw_t *c = &dma_hw->ch[ch[i]];
+        c->al1_ctrl = (c->al1_ctrl & ~DMA_CH0_CTRL_TRIG_CHAIN_TO_BITS)
+                      | (ch[i] << DMA_CH0_CTRL_TRIG_CHAIN_TO_LSB);
+    }
+    dma_channel_abort(ch[0]);
+    dma_channel_abort(ch[1]);
+    dma_hw->ints1 = (1u << ch[0]) | (1u << ch[1]);
+}
+
+void dvi_start(void)
+{
+    /* 126 MHz: 1512 MHz VCO / 6 / 2.  HSTX runs off clk_sys. */
+    set_sys_clock_khz(126000, true);
+    clock_configure_undivided(clk_hstx, 0,
+                              CLOCKS_CLK_HSTX_CTRL_AUXSRC_VALUE_CLK_SYS,
+                              clock_get_hz(clk_sys));
     for (uint pin = 12; pin <= 19; pin++)
         gpio_set_function(pin, GPIO_FUNC_HSTX);
+    blank_line(vblank_vsync_off, SYNC_V1_H1, SYNC_V1_H0);
+    blank_line(vblank_vsync_on, SYNC_V0_H1, SYNC_V0_H0);
 
-    /* two channels, each chained to the other */
-    ch_ping = dma_claim_unused_channel(true);
-    ch_pong = dma_claim_unused_channel(true);
-    dma_channel_config c = dma_channel_get_default_config(ch_ping);
-    channel_config_set_chain_to(&c, ch_pong);
-    channel_config_set_dreq(&c, DREQ_HSTX);
-    dma_channel_configure(ch_ping, &c, &hstx_fifo_hw->fifo,
-                          vblank_vsync_off, count_of(vblank_vsync_off),
-                          false);
-    c = dma_channel_get_default_config(ch_pong);
-    channel_config_set_chain_to(&c, ch_ping);
-    channel_config_set_dreq(&c, DREQ_HSTX);
-    dma_channel_configure(ch_pong, &c, &hstx_fifo_hw->fifo,
-                          vblank_vsync_off, count_of(vblank_vsync_off),
-                          false);
-
-    dma_hw->ints1 = (1u << ch_ping) | (1u << ch_pong);
-    dma_hw->inte1 |= (1u << ch_ping) | (1u << ch_pong);
+    ch[0] = dma_claim_unused_channel(true);
+    ch[1] = dma_claim_unused_channel(true);
     irq_set_exclusive_handler(DMA_IRQ_1, dma_irq);
     irq_set_priority(DMA_IRQ_1, 0);   /* nothing may make it late */
-    irq_set_enabled(DMA_IRQ_1, true);
-
     bus_ctrl_hw->priority = BUSCTRL_BUS_PRIORITY_DMA_W_BITS |
                             BUSCTRL_BUS_PRIORITY_DMA_R_BITS;
-    dma_channel_start(ch_ping);
+    stream_start();
+    started = true;
+}
+
+bool dvi_check(void)
+{
+    static uint32_t last_frames, last_us;
+    if (!started)
+        return false;
+    uint32_t now = time_us_32(), f = frames;
+    if (f != last_frames) {
+        last_frames = f;
+        last_us = now;
+    }
+    if (!broken && now - last_us < 100000)
+        return false;
+    stream_stop();
+    stream_start();
+    restarts++;
+    last_us = now;
+    return true;
 }

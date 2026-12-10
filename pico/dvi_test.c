@@ -126,6 +126,9 @@ int main(void)
             printf("kiosk3270 dvi_test: %s\n", line);
             last = n ? n : 1;
         }
+        if (dvi_check())
+            printf("kiosk3270 dvi_test: picture restarted (%lu so far)\n",
+                   (unsigned long)dvi_restarts());
         sleep_ms(50);
     }
 }

@@ -6,6 +6,7 @@
  * tm_font aren't used here. */
 #include "textmode.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "font.h"
@@ -17,6 +18,14 @@
 
 /* each code's coverage, 0-255 a pixel */
 static uint8_t cov[256][TM_CH * TM_CW];
+
+/* Mixing colours by plain coverage makes light text on a dark screen
+ * look thin and dim (a pixel half covered gets far less than half the
+ * light), so coverage goes through this curve first. */
+#ifndef TM_GAMMA
+#define TM_GAMMA 2.2f
+#endif
+static uint8_t curve[256];
 static float scale, ox, oy;
 
 #define FIRST_EXTRA 0x80
@@ -51,6 +60,8 @@ static int raster(uint8_t c, uint32_t cp)
         return 0;
     memset(cov[c], 0, sizeof cov[0]);
     font_raster(&font3270, g, scale, ox, oy, cov[c], TM_CW, TM_CH);
+    for (int i = 0; i < TM_CH * TM_CW; i++)
+        cov[c][i] = curve[cov[c][i]];
     return 1;
 }
 
@@ -65,6 +76,9 @@ void tm_font_init(int threshold)
     oy = (TM_CH - scale * (f->ascent - f->descent)) / 2
          + scale * f->ascent;
 
+    for (int i = 0; i < 256; i++)
+        curve[i] = (uint8_t)(255.0f * powf(i / 255.0f, 1.0f / TM_GAMMA)
+                             + 0.5f);
     memset(cov, 0, sizeof cov);
     nextra = 0;
     for (int c = 33; c < 127; c++)
@@ -122,11 +136,6 @@ uint8_t tm_glyph(uint32_t cp)
     return c;
 }
 
-uint8_t tm_rgb(uint32_t xrgb)
-{
-    return dvi_rgb(xrgb);
-}
-
 /* RGB332 to 0-255 a channel, and back to the nearest RGB332 */
 static inline void split(uint8_t c, int *r, int *g, int *b)
 {
@@ -139,6 +148,12 @@ static inline uint8_t join(int r, int g, int b)
 {
     return (uint8_t)(((r * 7 + 127) / 255) << 5 | ((g * 7 + 127) / 255) << 2
                      | ((b * 3 + 127) / 255));
+}
+
+/* the nearest RGB332, not rounded down */
+uint8_t tm_rgb(uint32_t xrgb)
+{
+    return join((xrgb >> 16) & 0xff, (xrgb >> 8) & 0xff, xrgb & 0xff);
 }
 
 void tm_put(int col, int row, uint8_t c, uint8_t fg, uint8_t bg)

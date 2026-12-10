@@ -5,6 +5,7 @@
 #ifndef KIOSK_HSTX_DVI_H
 #define KIOSK_HSTX_DVI_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define DVI_W 640
@@ -18,6 +19,12 @@ void dvi_start(void);
 
 /* Frames sent so far. */
 uint32_t dvi_frames(void);
+
+/* Call often (every few ms): if the picture has stopped or slipped out
+ * of step, starts it again (the monitor blanks for a moment) and returns
+ * true.  dvi_restarts() counts these. */
+bool dvi_check(void);
+uint32_t dvi_restarts(void);
 
 static inline uint8_t dvi_rgb(uint32_t xrgb)
 {

@@ -489,6 +489,11 @@ int main(void)
     for (;;) {
         cyw43_arch_poll();
         step();
+#if PICO_RP2350
+        if (dvi_check())
+            mark("picture restarted (%lu so far)",
+                 (unsigned long)dvi_restarts());
+#endif
         if (getchar_timeout_us(0) != PICO_ERROR_TIMEOUT)
             print_timeline();           /* any key on the serial line */
         cyw43_arch_wait_for_work_until(make_timeout_time_ms(10));
